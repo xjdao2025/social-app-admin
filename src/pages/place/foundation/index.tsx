@@ -4,19 +4,32 @@ import ProFormUploadFile from "@/components/styled-components/ProFormUploadFile"
 import { Flex, Form, message, Typography } from "antd";
 import S from './index.module.less'
 import { useBoolean, useRequest } from "ahooks";
-import server from "@/server";
-import { useEffect } from "react";
+import server, { RiceError } from "@/server/rice";
+import { toSettingsPayload, type FoundationFields } from "./payload";
+import { useEffect, useMemo } from "react";
 
 const FoundationSetting = () => {
-  const [editable, { toggle, setTrue, setFalse }] = useBoolean(false)
+  const [editable, { setTrue, setFalse }] = useBoolean(false)
   const [form] = Form.useForm()
   
-  const { data: globalConfig, refresh: updateGlobalConfig } = useRequest(() => server.dao('POST /admin/global-config/detail'))
+  const { data: globalConfig, refresh: updateGlobalConfig } = useRequest(() => server.settings.get())
 
   useEffect(() => {
     if (!globalConfig) return
-    form.setFieldsValue(globalConfig)
+    // 表单里的文件是附件 id 数组,响应里是附件对象数组
+    form.setFieldsValue({
+      ...globalConfig,
+      document_ids: globalConfig.documents.map(doc => doc.id),
+    })
   }, [globalConfig])
+
+  // 表单值里只有附件 id,文件名在 `globalConfig.documents` 上,单独喂给控件。
+  // 必须 memo —— 每次 render 新建一个对象的话,控件里那个依赖它的 useEffect
+  // 会每次都跑,进而每次 setFileList。
+  const documentNames = useMemo(
+    () => Object.fromEntries((globalConfig?.documents ?? []).map(doc => [doc.id, doc.filename])),
+    [globalConfig],
+  )
 
   const submit = () => {
     form.submit();
@@ -47,22 +60,22 @@ const FoundationSetting = () => {
         form={form}
         submitter={false}
         initialValues={globalConfig || {}}
-        onFinish={async (fields) => {
-          const flagRes = await server.dao('POST /admin/global-config/modify-foundation-info', fields, { getWholeBizData: true });
-          if (flagRes.data) {
+        onFinish={async (fields: FoundationFields) => {
+          try {
+            await server.settings.update(toSettingsPayload(fields));
             setFalse();
-            // updateGlobalConfig()
             message.success('编辑成功')
             return true
+          } catch (error) {
+            message.error((error as RiceError).message);
+            return false;
           }
-          message.error(flagRes.message);
-          return false;
         }}
       >
         <ProFormDigit
           disabled={!editable}
           label={'金库规模'}
-          name={'fundScale'}
+          name={'fund_scale'}
           placeholder={'0'}
           width={405}
           fieldProps={{ precision: 0 }}
@@ -70,7 +83,7 @@ const FoundationSetting = () => {
         <ProFormDigit
           readonly
           label={'发行稻米规模'}
-          name={'issuePointsScale'}
+          name={'issued_grain_scale'}
           placeholder={'0'}
           width={405}
           fieldProps={{ precision: 0 }}
@@ -80,7 +93,8 @@ const FoundationSetting = () => {
           label={'金库信息公开文件'}
           buttonText={'上传PDF'}
           accept={'.pdf'}
-          name={'foundationPublicDocument'}
+          name={'document_ids'}
+          fileNames={documentNames}
         />
       </ProForm>
     </ProCard>

@@ -1,10 +1,10 @@
-import { Button, GetProp, Image, message, Upload, UploadProps } from 'antd';
-import { PlusOutlined, UploadOutlined } from "@ant-design/icons";
+import { Button, message, Upload } from 'antd';
+import { UploadOutlined } from "@ant-design/icons";
 import S from './index.module.less';
 import { ProFormItem } from "@ant-design/pro-components";
 import { FieldProps } from "rc-field-form/lib/Field";
 import cx from "classnames";
-import server from "@/server";
+import server, { RiceError } from "@/server/rice";
 import { useEffect, useState } from "react";
 import { UploadFile } from "antd/lib";
 import { useTranslation } from "react-i18next";
@@ -44,12 +44,23 @@ type StyledUploadProps = {
   value?: string | string[],
   onChange?: (value: string[] | string) => void;
   buttonText: string
+  /**
+   * 附件 id → 文件名。**表单值只有 id**,拿不到名字。
+   *
+   * 表单值的形状不能动:`document_ids` 在 rice 那边是整份替换,
+   * `place/foundation/payload.ts` 的三态判断(不传 / 空数组 / 有值)全建立在
+   * 「值是 id 数组」这个前提上,改成对象会把那段逻辑连带弄坏,而代价是
+   * 一次误操作删掉全部已公示文件。所以名字走一个独立的旁路 prop。
+   *
+   * 没传的 id 退回空名字 —— 也就是修这个之前所有已有附件的样子:
+   * 一排只有回形针、没有文字的空行。
+   */
+  fileNames?: Record<string, string>;
 };
 
 type StyledUploadFormProps = {
   className?: string;
   children?: React.ReactNode;
-  responseType?: 'id' | 'full'
 } & StyledUploadProps
 
 const StyledUpload = (props: StyledUploadFormProps) => {
@@ -61,8 +72,7 @@ const StyledUpload = (props: StyledUploadFormProps) => {
     accept,
     maxSize,
     disabled,
-    responseType = 'full',
-    ...rest
+    fileNames,
   } = props;
 
   const [fileList, setFileList] = useState<UploadFile[]>([]);
@@ -70,25 +80,19 @@ const StyledUpload = (props: StyledUploadFormProps) => {
   const { t } = useTranslation('translation');
 
   useEffect(() => {
-    const fileIdList = ([]).concat(value || []);
+    const fileIdList = ([] as string[]).concat(value || []);
 
     setFileList(prevList => {
       const hash = prevList.reduce((h, item) => {
-        h[item.response] = item
+        h[item.response as string] = item
         return h
       }, {} as Record<string, UploadFile>);
 
-      return fileIdList.map((info: string) => {
-        let fileId = info as string;
-        let fileName = ''
-        if (props.responseType !== 'id') {
-          const [fileType, fileRealId, ...rest] = info.split('-');
-          fileName = rest.join('-');
-          fileId = fileRealId
-        }
-
-        const url = `/api/v1/file/download?fileId=${fileId}&fileType=2`;
-
+      // rice 的附件 id 就是 id。core 那边 id 里编着 `类型-真实id-文件名`,
+      // 所以曾经有个 responseType prop 决定要不要拆开;迁到 rice 后没什么可拆的,
+      // 它既没人传也没人读,已经删掉。
+      return fileIdList.map((fileId: string) => {
+        const url = server.attachments.url(fileId);
 
         if (hash[fileId]) {
           return ({ ...hash[fileId], url })
@@ -96,14 +100,14 @@ const StyledUpload = (props: StyledUploadFormProps) => {
 
         return ({
           uid: fileId,
-          name: fileName,
-          response: info,
+          name: fileNames?.[fileId] ?? '',
+          response: fileId,
           url,
-          status: 'done'
+          status: 'done' as const
         })
       })
     });
-  }, [value])
+  }, [value, fileNames])
 
   const beforeUpload = (file: any) => {
     if (!maxSize) return true
@@ -133,16 +137,12 @@ const StyledUpload = (props: StyledUploadFormProps) => {
         const { file } = options;
 
         try {
-          const response = await server.dao("POST /file/upload", { file, fileType: '2' });
-          if (props.responseType === 'id') {
-            const [fileType, fileRealId, ...rest] = response.fileId.split('-');
-            options.onSuccess?.(fileRealId);
-          } else {
-            options.onSuccess?.(response.fileId);
-          }
-
+          // 上传要登录 —— core 的上传接口是 AllowAnonymous
+          const attachment = await server.attachments.upload(file as File, 'file');
+          options.onSuccess?.(attachment.id);
         } catch (e) {
-          options.onError?.(e);
+          message.error((e as RiceError).message);
+          options.onError?.(e as Error);
           return;
         }
       }}

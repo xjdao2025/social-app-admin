@@ -1,10 +1,10 @@
-import { GetProp, Image, message, Upload, UploadProps } from 'antd';
+import { Image, message, Upload, UploadProps } from 'antd';
 import { PlusOutlined } from "@ant-design/icons";
 import S from './index.module.less';
 import { ProFormItem } from "@ant-design/pro-components";
 import { FieldProps } from "rc-field-form/lib/Field";
 import cx from "classnames";
-import server from "@/server";
+import server, { RiceError } from "@/server/rice";
 import { useEffect, useState } from "react";
 import { UploadFile } from "antd/lib";
 import { useTranslation } from "react-i18next";
@@ -74,52 +74,47 @@ const StyledUpload = (props: StyledUploadFormProps) => {
   const { t } = useTranslation('translation');
 
   useEffect(() => {
-    const fileIdList = ([]).concat(value || []);
+    const fileIdList = ([] as string[]).concat(value || []);
 
     setFileList(prevList => {
       const hash = prevList.reduce((h, item) => {
-        h[item.response] = item
+        h[item.response as string] = item
         return h
       }, {} as Record<string, UploadFile>);
 
-      return fileIdList.map(info => {
-        let fileId = info as string;
-        let url = ''
-        let fileName = ''
-        if (fileId.split('-').length > 1) {
-          const [fileType, fileRealId, ...rest] = fileId.split('-');
-          fileName = rest.join('-');
-          url = `/api/v1/file/download?fileId=${fileRealId}&fileType=${fileType}`;
-        } else {
-          url = `/api/v1/file/download?fileId=${fileId}&fileType=1`;
-        }
-
+      // rice 的附件 id 就是 id —— core 那边 id 里还编着文件类型和文件名,
+      // 取用之前得先拆一遍
+      return fileIdList.map(fileId => {
+        const url = server.attachments.url(fileId);
 
         if (hash[fileId]) {
-          return ({...hash[fileId], url})
+          return ({ ...hash[fileId], url })
         }
 
         return ({
           uid: fileId,
-          name: fileName,
-          response: info,
+          name: '',
+          response: fileId,
           url,
-          status: 'done'
+          status: 'done' as const
         })
       })
     });
   }, [value])
 
   const beforeUpload = (file: any) => {
-    // const limitSize = maxSize ?? 5;
-    let limitSize = maxSize ?? 5;
+    // 判断一律走 limitSize,不要回头再读 maxSize —— 原来算出了 limitSize 却在
+    // 下面接着用 `+maxSize`,于是 maxSize 省略时是 `size > NaN`,恒为 false,
+    // 那个 5MB 的默认值从来没生效过。现在四个调用点都显式传了 5,所以这次
+    // 改动不改变任何现有行为,只是把默认值真正接上。
+    const limitSize = maxSize ?? 5;
     let isReachLimit = false;
-    const isNoNumber = isNaN(+maxSize);
+    const isNoNumber = isNaN(+limitSize);
 
-    if (isNoNumber && typeof maxSize === 'string' && maxSize.includes('kb')) {
-      isReachLimit = file.size / 1024 > +maxSize.replace('kb', '');
+    if (isNoNumber && typeof limitSize === 'string' && limitSize.includes('kb')) {
+      isReachLimit = file.size / 1024 > +limitSize.replace('kb', '');
     } else {
-      isReachLimit = file.size / 1024 / 1024 > +maxSize;
+      isReachLimit = file.size / 1024 / 1024 > +limitSize;
     }
 
     if (isReachLimit) {
@@ -138,10 +133,12 @@ const StyledUpload = (props: StyledUploadFormProps) => {
         const { file } = options;
 
         try {
-          const response = await server.dao("POST /file/upload", { file, fileType: '1' });
-          options.onSuccess?.(response.fileId);
+          // 上传要登录 —— core 的上传接口是 AllowAnonymous,谁都能往服务器写文件
+          const attachment = await server.attachments.upload(file as File, 'image');
+          options.onSuccess?.(attachment.id);
         } catch (e) {
-          options.onError?.(e);
+          message.error((e as RiceError).message);
+          options.onError?.(e as Error);
           return;
         }
       }}
@@ -152,7 +149,7 @@ const StyledUpload = (props: StyledUploadFormProps) => {
         return node;
       }}
       onPreview={v => {
-        setPreviewImage(v.url || v.thumbUrl);
+        setPreviewImage(v.url || v.thumbUrl || '');
         setPreviewOpen(true);
       }}
       fileList={fileList}
